@@ -7,6 +7,10 @@
 
 ---
 
+> **免责声明**：本项目源于作者个人环境的实践总结。文档中出现的所有 IP 地址、端口号、实例名称均为**示例**，请根据你的实际环境替换。详见各章节的占位符说明。
+
+---
+
 ## 目录
 
 - [背景](#背景)
@@ -28,7 +32,7 @@ ComfyUI 是一个强大的 AI 图像生成工具，通常运行在桌面电脑�
 - ❌ 端口转发配置复杂，运营商可能封禁
 - ❌ 暴露到公网有安全隐患
 
-**Tailscale** 基于 WireGuard 协议，能轻松组建虚拟局域网（Mesh VPN），实现安全的内网穿透。本项目记录了基于 Tailscale 远程访问 ComfyUI 的完整方案与踩坑记录。
+**Tailscale** 基于 WireGuard 协议，能轻松组建虚拟局域网（Mesh VPN），实现安全的内网穿透。本项目提供了一套基于 Tailscale 远程访问 ComfyUI 的通用方案与排障指南。
 
 ### 适用场景
 
@@ -43,34 +47,42 @@ ComfyUI 是一个强大的 AI 图像生成工具，通常运行在桌面电脑�
 
 ## 架构概览
 
+### 典型拓扑
+
 ```
 ┌──────────────────────────────────────────────────┐
 │                   Tailscale Mesh                 │
 │  ┌─────────────┐         ┌──────────────────┐   │
-│  │   手机/平板   │◄───────►│   Windows 电脑   │   │
-│  │ 100.100.x.x  │  TLS   │ 100.106.211.116  │   │
-│  └─────────────┘  1.1.1  │                  │   │
-│                           │  ┌────────────┐  │   │
-│                           │  │ 秋叶整合版   │  │   │
-│                           │  │ :8188       │  │   │
-│                           │  │ 0.0.0.0:8188│  │   │
+│  │  远程设备     │◄───────►│   ComfyUI 主机   │   │
+│  │ (<手机/平板  │  TLS   │ (<你的电脑       │   │
+│  │  Tailscale   │  加密   │  Tailscale IP>)  │   │
+│  │  IP>)        │         │                  │   │
+│  └─────────────┘         │  ┌────────────┐  │   │
+│                           │  │ 实例 A     │  │   │
+│                           │  │ :PORT      │  │   │
+│                           │  │ 0.0.0.0   │  │   │
+│                           │  │ (原生支持)  │  │   │
 │                           │  └────────────┘  │   │
 │                           │  ┌────────────┐  │   │
-│                           │  │ 桌面版      │  │   │
-│                           │  │ :8000       │  │   │
-│                           │  │ 127.0.0.1   │◄──┤   │
-│                           │  │ (portproxy) │  │   │
+│                           │  │ 实例 B     │  │   │
+│                           │  │ :PORT      │  │   │
+│                           │  │ 127.0.0.1  │◄──┤   │
+│                           │  │ (需端口转发)│  │   │
 │                           │  └────────────┘  │   │
 │                           └──────────────────┘   │
 └──────────────────────────────────────────────────┘
 ```
 
-### 组件说明
+### 两种常见场景
 
-| 组件 | 端口 | 监听地址 | 能否远程 | 说明 |
-|------|------|---------|---------|------|
-| 秋叶整合版 | `:8188` | `0.0.0.0` | ✅ 原生支持 | 启动参数包含 `--listen 0.0.0.0` |
-| 官方桌面版 | `:8000` | `127.0.0.1` | ⚠️ 需转发 | Electron 硬编码 `--listen 127.0.0.1` |
+ComfyUI 有多种安装方式，它们在远程访问上的表现分为两类：
+
+| 类型 | 监听地址 | 能否远程 | 典型场景 |
+|------|---------|---------|---------|
+| **实例 A — 原生支持远程访问** | `0.0.0.0:PORT` ✅ | ✅ 可直接访问 | 启动参数包含 `--listen 0.0.0.0`（如手动启动的标准版、整合包等） |
+| **实例 B — 需端口转发** | `127.0.0.1:PORT` ❌ | ⚠️ 需额外配置 | 启动时硬编码了 `127.0.0.1`（如 Electron 桌面版） |
+
+> **如何判断你的 ComfyUI 属于哪类？** 请参考下方"快速开始 → 第二步"中的 `netstat` 命令。
 
 ---
 
@@ -78,67 +90,83 @@ ComfyUI 是一个强大的 AI 图像生成工具，通常运行在桌面电脑�
 
 ### 前置条件
 
-- [Tailscale](https://tailscale.com/download) 已安装并登录（电脑 + 手机）
-- ComfyUI 已在电脑上正常运行
-- 确认电脑的 Tailscale IP（`tailscale status` 或系统托盘中查看）
+- [Tailscale](https://tailscale.com/download) 已安装并登录（ComfyUI 主机 + 远程设备）
+- ComfyUI 已在主机上正常运行
+- 确认主机的 Tailscale IP（运行 `tailscale status` 或在系统托盘中查看）
 
 ### 第一步：验证基础连通性
 
 ```bash
-# 在电脑上 ping 自己的 Tailscale 地址
-ping 100.x.x.x
+# 在主机上 ping 自己的 Tailscale 地址
+ping <你的电脑Tailscale IP>
 
 # 查看 Tailscale 网络状态
 tailscale status
 ```
 
-确保手机和电脑在同一个 Tailscale 网络中。
+确保远程设备和主机在同一个 Tailscale 网络中。如果 ping 不通，请先解决 Tailscale 组网问题。
 
 ### 第二步：检查 ComfyUI 端口监听状态
 
 ```powershell
-# PowerShell（电脑上运行）
+# PowerShell（在 ComfyUI 主机上运行）
+# 将 8188 和 8000 替换为你的 ComfyUI 实际端口
 netstat -ano | findstr :8188
 netstat -ano | findstr :8000
 ```
 
 **关键看监听地址：**
-- `0.0.0.0:PORT` ✅ — 外部可访问
-- `127.0.0.1:PORT` ❌ — 仅本机可访问
+- `0.0.0.0:端口` ✅ — 所有网卡均可访问，外部能直接连入
+- `127.0.0.1:端口` ❌ — 仅本机可访问，外部无法连接
+
+> 💡 **提示**：端口号以你的 ComfyUI 实际配置为准。如果只有一个实例，只需检查对应的单个端口。
 
 ### 第三步：根据需要执行修复
 
-#### 情况 A：端口显示 `0.0.0.0`（秋叶版通常如此）
+#### 情况 A：端口显示 `0.0.0.0`（实例 A）
 
-直接手机访问 `http://<电脑TailscaleIP>:<端口>` 即可。
+直接访问即可。在远程设备浏览器中打开：
 
-#### 情况 B：端口显示 `127.0.0.1`（官方桌面版常见）
+```
+http://<你的电脑Tailscale IP>:<端口>
+```
 
-桌面版 Electron 启动时硬编码了 `--listen 127.0.0.1`，需要用端口转发解决。
+#### 情况 B：端口显示 `127.0.0.1`（实例 B）
 
-**以管理员身份打开 PowerShell**，执行：
+某些 ComfyUI 启动方式（如 Electron 桌面版）会强制绑定 `127.0.0.1`，需要借助 Windows 端口转发绕过这一限制。
+
+**以管理员身份打开 PowerShell**，执行以下命令（将 `8000` 替换为你的实际端口）：
 
 ```powershell
-# 1. 添加防火墙规则
-netsh advfirewall firewall add rule name="ComfyUI Desktop 8000" dir=in action=allow protocol=tcp localport=8000
+# 1. 添加防火墙规则，放行端口入站
+netsh advfirewall firewall add rule name="ComfyUI Remote (PORT)" dir=in action=allow protocol=tcp localport=8000
 
-# 2. 添加端口转发：0.0.0.0:8000 → 127.0.0.1:8000
+# 2. 添加端口转发：0.0.0.0:PORT → 127.0.0.1:PORT
 netsh interface portproxy add v4tov4 listenaddress=0.0.0.0 listenport=8000 connectaddress=127.0.0.1 connectport=8000
 
-# 3. 验证
+# 3. 验证端口转发是否生效
 netsh interface portproxy show all
 ```
 
-> ⚠️ **注意**：端口转发规则在**重启后失效**，重启电脑后需重新执行第 2 步。
+执行后再次运行 `netstat -ano | findstr :8000`，应能看到两个 LISTENING 条目：
+
+```
+TCP    0.0.0.0:8000     0.0.0.0:0     LISTENING    4212    ← 端口转发
+TCP    127.0.0.1:8000   0.0.0.0:0     LISTENING    4400    ← ComfyUI
+```
+
+> ⚠️ **注意**：`netsh interface portproxy` 创建的端口转发规则在**重启电脑后会失效**。每次重启后需要重新执行第 2 步。如需持久化方案，请参考[方案对比](#方案对比)中的反向代理选项。
 
 ### 第四步：验证远程访问
 
-在手机浏览器中访问：
+在远程设备浏览器中访问：
 
 ```
-http://<电脑TailscaleIP>:8188   # 秋叶整合版
-http://<电脑TailscaleIP>:8000   # 官方桌面版（需要端口转发）
+http://<你的电脑Tailscale IP>:8188   # 实例 A（原生支持）
+http://<你的电脑Tailscale IP>:8000   # 实例 B（需端口转发）
 ```
+
+将 IP 和端口替换为你自己的值。
 
 ---
 
@@ -146,18 +174,18 @@ http://<电脑TailscaleIP>:8000   # 官方桌面版（需要端口转发）
 
 | 方案 | 难度 | 持久性 | 安全性 | 适用场景 |
 |------|------|--------|--------|----------|
-| **⭐ 端口转发 (portproxy)** | ⭐ 低 | 重启失效 | ✅✅ 高 | 桌面版 Electron（无法改启动参数） |
-| **修改启动参数 `--listen`** | ⭐ 低 | ✅ 永久 | ✅✅ 高 | 标准版 ComfyUI（秋叶/手动安装） |
-| **Windows 防火墙规则** | ⭐ 低 | ✅ 永久 | — | 配合以上方案使用，放行端口 |
+| **⭐ 端口转发 (portproxy)** | ⭐ 低 | 重启失效 | ✅✅ 高 | Electron 桌面版等无法修改启动参数的情况 |
+| **修改启动参数 `--listen`** | ⭐ 低 | ✅ 永久 | ✅✅ 高 | 标准版 ComfyUI（手动启动、整合包等） |
+| **Windows 防火墙规则** | ⭐ 低 | ✅ 永久 | — | 配合以上方案使用，放行端口入站 |
 | **反向代理 (nginx/IIS)** | ⭐⭐⭐ 中 | ✅ 永久 | ✅✅✅ 更高 | 多实例、HTTPS、域名访问 |
 | **frp/哪吒探针** | ⭐⭐⭐⭐ 高 | ✅ 永久 | ⚠️ 中 | 无 Tailscale 时的备选方案 |
 | **Cloudflare Tunnel** | ⭐⭐ 中 | ✅ 永久 | ✅✅✅ 高 | 想直接用公网域名访问 |
 
 ### 推荐策略
 
-1. **优先**：修改 ComfyUI 启动参数，添加 `--listen 0.0.0.0`
-2. **次选**：`netsh interface portproxy` 端口转发（不改应用）
-3. **增强**：配合 Nginx 反向代理，统一管理多个 ComfyUI 实例
+1. **优先**：修改 ComfyUI 启动参数，添加 `--listen 0.0.0.0`（如果你能控制启动命令）
+2. **次选**：`netsh interface portproxy` 端口转发（不改应用，每次重启需重新配置）
+3. **增强**：配合 Nginx 反向代理，统一管理多个 ComfyUI 实例，并启用 HTTPS
 
 ---
 
@@ -170,10 +198,10 @@ comfyui-remote-access/
 ├── .gitignore                    # Git 忽略规则
 ├── docs/
 │   ├── troubleshooting.md        # 详细排障指南
-│   └── images/                   # 架构图/截图
+│   └── images/                   # 架构图/截图（可选）
 ├── scripts/
-│   ├── setup.ps1                 # Windows 一键配置脚本
-│   └── cleanup.ps1               # 清理端口转发和防火墙规则
+│   ├── setup.ps1                 # Windows 一键配置脚本（参考）
+│   └── cleanup.ps1               # 清理端口转发和防火墙规则（参考）
 └── utils/
     └── test_server.py            # Tailscale 连通性测试工具
 ```
@@ -188,21 +216,21 @@ comfyui-remote-access/
 
 | 问题 | 可能原因 | 快速解决 |
 |------|---------|---------|
-| 手机 ping 不通电脑 | Tailscale 未正确连接 | `tailscale status` 检查状态 |
-| 8188 可以但 8000 不行 | 桌面版绑定 `127.0.0.1` | 添加端口转发 |
-| 两个端口都不行 | 防火墙拦截 | 检查防火墙规则 |
-| 之前可以，重启后不行 | 端口转发规则丢失 | 重新添加 portproxy |
-| 可以打开但加载慢 | Tailscale DERP 中继 | 检查是否直连 |
+| 远程设备 ping 不通主机 | Tailscale 未正确连接 | `tailscale status` 检查状态 |
+| 实例 A 可以但实例 B 不行 | 实例 B 绑定 `127.0.0.1` | 添加端口转发 |
+| 所有端口都不行 | 防火墙拦截了端口 | 检查防火墙入站规则 |
+| 之前可以，重启后不行 | 端口转发规则丢失 | 重新执行 `netsh interface portproxy add ...` |
+| 可以打开但加载很慢 | Tailscale 走 DERP 中继 | `tailscale status` 检查是否直连 |
 
 ---
 
 ## 安全建议
 
-1. **仅使用 Tailscale 访问**：不在公网直接暴露 ComfyUI 端口
-2. **Tailscale ACL**：配置访问控制规则，限制哪些设备可以访问 GPU 服务器
-3. **ComfyUI 认证**：在 ComfyUI 前加一层 HTTP Basic Auth 或 OAuth（通过反向代理）
-4. **HTTPS**：使用反向代理或 Tailscale Serve 启用 HTTPS 加密
-5. **及时更新**：保持 ComfyUI、Tailscale 和系统补丁更新
+1. **仅通过 Tailscale 访问**：不要在公网直接暴露 ComfyUI 端口。Tailscale 提供端到端加密和身份认证
+2. **Tailscale ACL**：配置[访问控制规则](https://tailscale.com/kb/1018/acls)，限制哪些设备可以访问你的 ComfyUI 服务器
+3. **ComfyUI 认证**：在 ComfyUI 前加一层 HTTP Basic Auth 或 OAuth（通过反向代理实现）
+4. **HTTPS**：使用反向代理或 [Tailscale Serve](https://tailscale.com/kb/1242/serve) 启用 HTTPS 加密，保护传输内容
+5. **及时更新**：保持 ComfyUI、Tailscale 和操作系统安全补丁的更新
 
 ---
 
@@ -210,7 +238,7 @@ comfyui-remote-access/
 
 - [Tailscale 官方网站](https://tailscale.com)
 - [ComfyUI GitHub](https://github.com/comfyanonymous/ComfyUI)
-- [ComfyUI 官方桌面版](https://www.comfy.org/)
+- [ComfyUI 官网](https://www.comfy.org/)
 - [WireGuard 协议](https://www.wireguard.com/)
 - [netsh interface portproxy 文档](https://learn.microsoft.com/en-us/windows-server/networking/technologies/netsh/netsh-interface-portproxy)
 
