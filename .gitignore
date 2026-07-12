@@ -1,0 +1,82 @@
+# ────────────────────────────────────────────
+# Python
+# ────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.egg-info/
+*.egg
+dist/
+build/
+*.whl
+*.so
+*.dll
+*.pyd
+*.pyo
+.pytest_cache/
+*.mypy_cache/
+*.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+virtualenv/
+
+# ────────────────────────────────────────────
+# Windows
+# ────────────────────────────────────────────
+*.log
+*.tmp
+*.dmp
+Thumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+*.bak
+*.swp
+*~
+
+# ────────────────────────────────────────────
+# macOS
+# ────────────────────────────────────────────
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# ────────────────────────────────────────────
+# IDE & Editors
+# ────────────────────────────────────────────
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+*.swp
+*.swo
+*~
+
+# ────────────────────────────────────────────
+# ComfyUI
+# ────────────────────────────────────────────
+# User config & databases
+user/comfyui.db
+user/comfyui.db.lock
+user/comfyui.log
+user/comfyui_*.log
+
+# Generated output
+output/
+input/
+temp/
+
+# Custom nodes (user's own)
+custom_nodes/
+
+# Model files (usually symlinked or managed separately)
+models/
+
+# ────────────────────────────────────────────
+# Project-specific
+# ────────────────────────────────────────────
+*.local.*
+.env
+firewall_rules.txt
